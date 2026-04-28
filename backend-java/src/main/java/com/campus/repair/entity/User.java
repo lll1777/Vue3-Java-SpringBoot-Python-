@@ -35,8 +35,19 @@ public class User {
     )
     private Set<Role> roles = new HashSet<>();
     
+    @ManyToMany(fetch = FetchType.EAGER)
+    @JoinTable(
+        name = "user_work_types",
+        joinColumns = @JoinColumn(name = "user_id"),
+        inverseJoinColumns = @JoinColumn(name = "work_type_id")
+    )
+    private Set<WorkType> workTypes = new HashSet<>();
+    
     @Column(nullable = false)
     private Boolean enabled = true;
+    
+    @Version
+    private Long version = 0L;
     
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
@@ -50,5 +61,15 @@ public class User {
     @PreUpdate
     protected void onUpdate() {
         updatedAt = LocalDateTime.now();
+    }
+    
+    public boolean hasWorkType(WorkType workType) {
+        return workTypes != null && workTypes.contains(workType);
+    }
+    
+    public boolean hasWorkTypeCode(String code) {
+        if (workTypes == null) return false;
+        return workTypes.stream()
+                .anyMatch(wt -> wt.getCode().equals(code));
     }
 }

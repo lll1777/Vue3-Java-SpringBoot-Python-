@@ -9,9 +9,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
-import java.util.stream.Collectors;
 
 @Service
 public class RepairOrderService {
@@ -32,13 +32,31 @@ public class RepairOrderService {
     private AssetRepository assetRepository;
     
     @Autowired
+    private RoomRepository roomRepository;
+    
+    @Autowired
     private FaultCategoryRepository faultCategoryRepository;
     
     @Autowired
     private UserService userService;
     
+    @Autowired
+    private OrderStateMachineService stateMachineService;
+    
+    @Autowired
+    private DispatchService dispatchService;
+    
+    @Autowired
+    private AssetMaintenanceRecordRepository maintenanceRecordRepository;
+    
     private final Random random = new Random();
     private final DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
+    
+    private static final List<RepairOrder.OrderStatus> ACTIVE_STATUSES = Arrays.asList(
+        RepairOrder.OrderStatus.PENDING,
+        RepairOrder.OrderStatus.ASSIGNED,
+        RepairOrder.OrderStatus.IN_PROGRESS
+    );
     
     public String generateOrderNumber() {
         String timestamp = LocalDateTime.now().format(formatter);
@@ -57,9 +75,14 @@ public class RepairOrderService {
         order.setContactInfo(dto.getContactInfo());
         order.setImageUrls(dto.getImageUrls());
         order.setStatus(RepairOrder.OrderStatus.PENDING);
+        order.setSubmittedAt(LocalDateTime.now());
         
         if (dto.getPriority() != null) {
-            order.setPriority(RepairOrder.PriorityLevel.valueOf(dto.getPriority()));
+            try {
+                order.setPriority(RepairOrder.PriorityLevel.valueOf(dto.getPriority()));
+            } catch (IllegalArgumentException e) {
+                order.setPriority(RepairOrder.PriorityLevel.NORMAL);
+            }
         }
         
         User submitter = userService.getCurrentUser();
@@ -67,8 +90,23 @@ public class RepairOrderService {
         
         if (dto.getAssetId() != null) {
             Asset asset = assetRepository.findById(dto.getAssetId())
-                    .orElseThrow(() -> new RuntimeException("资产不存在"));
+                    .orElseThrow(() -> new IllegalArgumentException("资产不存在"));
+            
+            validateAssetAvailability(asset);
+            
             order.setAsset(asset);
+            order.setRoom(asset.getRoom());
+            
+            if (asset.getRoom() != null) {
+                order.setLocation(asset.getRoom().getFullRoomName());
+            } else {
+                order.setLocation(asset.getCurrentLocation());
+            }
+        } else if (dto.getRoomId() != null) {
+            Room room = roomRepository.findById(dto.getRoomId())
+                    .orElseThrow(() -> new IllegalArgumentException("房间不存在"));
+            order.setRoom(room);
+            order.setLocation(room.getFullRoomName());
         }
         
         updateFaultCategoryUsage(dto.getFaultCategory());
@@ -80,6 +118,20 @@ public class RepairOrderService {
         return savedOrder;
     }
     
+    private void validateAssetAvailability(Asset asset) {
+        if (asset.getStatus() == Asset.AssetStatus.SCRAPPED) {
+            throw new IllegalStateException("该资产已报废，无法报修");
+        }
+        
+        long activeOrders = repairOrderRepository.countActiveOrdersByAsset(asset, ACTIVE_STATUSES);
+        if (activeOrders > 0) {
+            throw new IllegalStateException(
+                String.format("资产 %s(%s) 已有正在处理的报修单，请等待当前维修完成",
+                    asset.getName(), asset.getAssetCode())
+            );
+        }
+    }
+    
     private void updateFaultCategoryUsage(String categoryName) {
         faultCategoryRepository.findByName(categoryName).ifPresent(category -> {
             category.setUsageCount(category.getUsageCount() + 1);
@@ -89,198 +141,103 @@ public class RepairOrderService {
     
     @Transactional
     public RepairOrder autoAssignOrder(Long orderId) {
-        RepairOrder order = repairOrderRepository.findById(orderId)
-                .orElseThrow(() -> new RuntimeException("报修单不存在"));
-        
-        if (order.getStatus() != RepairOrder.OrderStatus.PENDING) {
-            throw new RuntimeException("只有待接单状态的报修单才能派单");
-        }
-        
-        User assignedTechnician = findSuitableTechnician(order);
-        
-        if (assignedTechnician == null) {
-            throw new RuntimeException("没有可用的维修人员");
-        }
-        
-        order.setAssignedTo(assignedTechnician);
-        order.setStatus(RepairOrder.OrderStatus.ASSIGNED);
-        order.setAssignedAt(LocalDateTime.now());
-        
-        RepairOrder savedOrder = repairOrderRepository.save(order);
-        
-        addStatusHistory(savedOrder, RepairOrder.OrderStatus.PENDING, 
-                RepairOrder.OrderStatus.ASSIGNED, userService.getCurrentUser(), 
-                "系统自动派单给: " + assignedTechnician.getRealName());
-        
-        return savedOrder;
-    }
-    
-    private User findSuitableTechnician(RepairOrder order) {
-        List<User> technicians = userService.getMaintenanceWorkers();
-        
-        if (technicians.isEmpty()) {
-            return null;
-        }
-        
-        User bestTechnician = null;
-        int minPendingOrders = Integer.MAX_VALUE;
-        
-        for (User technician : technicians) {
-            List<RepairOrder> pendingOrders = repairOrderRepository.findByAssignedTo(technician).stream()
-                    .filter(o -> o.getStatus() == RepairOrder.OrderStatus.ASSIGNED || 
-                                 o.getStatus() == RepairOrder.OrderStatus.IN_PROGRESS)
-                    .collect(Collectors.toList());
-            
-            if (pendingOrders.size() < minPendingOrders) {
-                minPendingOrders = pendingOrders.size();
-                bestTechnician = technician;
-            }
-        }
-        
-        return bestTechnician;
+        return dispatchService.assignOrder(orderId);
     }
     
     @Transactional
     public RepairOrder manualAssignOrder(Long orderId, Long technicianId) {
-        RepairOrder order = repairOrderRepository.findById(orderId)
-                .orElseThrow(() -> new RuntimeException("报修单不存在"));
-        
-        if (order.getStatus() != RepairOrder.OrderStatus.PENDING && 
-            order.getStatus() != RepairOrder.OrderStatus.ASSIGNED) {
-            throw new RuntimeException("当前状态不支持派单");
-        }
-        
-        User technician = userRepository.findById(technicianId)
-                .orElseThrow(() -> new RuntimeException("维修人员不存在"));
-        
-        RepairOrder.OrderStatus oldStatus = order.getStatus();
-        
-        if (order.getAssignedTo() != null && !order.getAssignedTo().getId().equals(technicianId)) {
-            addTransferHistory(order, order.getAssignedTo(), technician, "手动转派");
-        }
-        
-        order.setAssignedTo(technician);
-        order.setStatus(RepairOrder.OrderStatus.ASSIGNED);
-        order.setAssignedAt(LocalDateTime.now());
-        
-        RepairOrder savedOrder = repairOrderRepository.save(order);
-        
-        addStatusHistory(savedOrder, oldStatus, 
-                RepairOrder.OrderStatus.ASSIGNED, userService.getCurrentUser(), 
-                "手动派单给: " + technician.getRealName());
-        
-        return savedOrder;
+        return dispatchService.assignOrder(orderId, technicianId);
     }
     
     @Transactional
     public RepairOrder startRepair(Long orderId) {
-        RepairOrder order = repairOrderRepository.findById(orderId)
-                .orElseThrow(() -> new RuntimeException("报修单不存在"));
-        
-        if (order.getStatus() != RepairOrder.OrderStatus.ASSIGNED) {
-            throw new RuntimeException("只有已派单状态的报修单才能开始维修");
-        }
+        RepairOrder order = repairOrderRepository.findByIdWithLock(orderId)
+                .orElseThrow(() -> new IllegalArgumentException("报修单不存在：" + orderId));
         
         User currentUser = userService.getCurrentUser();
-        if (!order.getAssignedTo().getId().equals(currentUser.getId())) {
-            throw new RuntimeException("只有被指派的维修人员才能开始维修");
+        if (order.getAssignedTo() == null || !order.getAssignedTo().getId().equals(currentUser.getId())) {
+            throw new IllegalStateException("只有被指派的维修人员才能开始维修");
         }
         
-        order.setStatus(RepairOrder.OrderStatus.IN_PROGRESS);
-        order.setStartedAt(LocalDateTime.now());
+        String validationMsg = stateMachineService.getTransitionValidationMessage(
+            order.getStatus(), RepairOrder.OrderStatus.IN_PROGRESS);
+        if (validationMsg != null) {
+            throw new IllegalStateException(validationMsg);
+        }
         
-        RepairOrder savedOrder = repairOrderRepository.save(order);
+        order = stateMachineService.transition(order, RepairOrder.OrderStatus.IN_PROGRESS, currentUser, "开始维修");
+        order = repairOrderRepository.save(order);
         
-        addStatusHistory(savedOrder, RepairOrder.OrderStatus.ASSIGNED, 
-                RepairOrder.OrderStatus.IN_PROGRESS, currentUser, "开始维修");
-        
-        return savedOrder;
+        return order;
     }
     
     @Transactional
     public RepairOrder completeRepair(Long orderId, String solution, String materialsUsed, Double laborHours) {
-        RepairOrder order = repairOrderRepository.findById(orderId)
-                .orElseThrow(() -> new RuntimeException("报修单不存在"));
-        
-        if (order.getStatus() != RepairOrder.OrderStatus.IN_PROGRESS) {
-            throw new RuntimeException("只有维修中状态的报修单才能完成维修");
-        }
+        RepairOrder order = repairOrderRepository.findByIdWithLock(orderId)
+                .orElseThrow(() -> new IllegalArgumentException("报修单不存在：" + orderId));
         
         User currentUser = userService.getCurrentUser();
-        if (!order.getAssignedTo().getId().equals(currentUser.getId())) {
-            throw new RuntimeException("只有被指派的维修人员才能完成维修");
+        if (order.getAssignedTo() == null || !order.getAssignedTo().getId().equals(currentUser.getId())) {
+            throw new IllegalStateException("只有被指派的维修人员才能完成维修");
         }
         
-        order.setStatus(RepairOrder.OrderStatus.COMPLETED);
-        order.setCompletedAt(LocalDateTime.now());
+        String validationMsg = stateMachineService.getTransitionValidationMessage(
+            order.getStatus(), RepairOrder.OrderStatus.COMPLETED);
+        if (validationMsg != null) {
+            throw new IllegalStateException(validationMsg);
+        }
+        
         order.setSolution(solution);
         order.setMaterialsUsed(materialsUsed);
         order.setLaborHours(laborHours);
+        
+        order = stateMachineService.transition(order, RepairOrder.OrderStatus.COMPLETED, currentUser, "完成维修");
         
         if (order.getAsset() != null) {
             Asset asset = order.getAsset();
             asset.setStatus(Asset.AssetStatus.NORMAL);
             asset.setLastMaintenanceDate(LocalDateTime.now());
             assetRepository.save(asset);
+            
+            createMaintenanceRecord(order, asset, currentUser, solution, laborHours);
         }
         
-        RepairOrder savedOrder = repairOrderRepository.save(order);
+        order = repairOrderRepository.save(order);
         
-        addStatusHistory(savedOrder, RepairOrder.OrderStatus.IN_PROGRESS, 
-                RepairOrder.OrderStatus.COMPLETED, currentUser, "完成维修");
+        return order;
+    }
+    
+    private void createMaintenanceRecord(RepairOrder order, Asset asset, User technician, 
+                                          String solution, Double laborHours) {
+        AssetMaintenanceRecord record = new AssetMaintenanceRecord();
+        record.setAsset(asset);
+        record.setRepairOrder(order);
+        record.setTechnician(technician);
+        record.setFaultDescription(order.getDescription());
+        record.setSolution(solution);
+        record.setLaborHours(laborHours);
+        record.setResult(AssetMaintenanceRecord.MaintenanceResult.REPAIRED);
         
-        return savedOrder;
+        maintenanceRecordRepository.save(record);
     }
     
     @Transactional
     public RepairOrder transferOrder(Long orderId, Long targetTechnicianId, String reason) {
-        RepairOrder order = repairOrderRepository.findById(orderId)
-                .orElseThrow(() -> new RuntimeException("报修单不存在"));
-        
-        if (order.getStatus() != RepairOrder.OrderStatus.ASSIGNED && 
-            order.getStatus() != RepairOrder.OrderStatus.IN_PROGRESS) {
-            throw new RuntimeException("当前状态不支持转派");
-        }
-        
-        User currentUser = userService.getCurrentUser();
-        if (order.getAssignedTo() == null || !order.getAssignedTo().getId().equals(currentUser.getId())) {
-            throw new RuntimeException("只有被指派的维修人员才能转派工单");
-        }
-        
-        User targetTechnician = userRepository.findById(targetTechnicianId)
-                .orElseThrow(() -> new RuntimeException("目标维修人员不存在"));
-        
-        if (targetTechnician.getId().equals(currentUser.getId())) {
-            throw new RuntimeException("不能转派给自己");
-        }
-        
-        addTransferHistory(order, order.getAssignedTo(), targetTechnician, reason);
-        
-        order.setPreviousTechnician(order.getAssignedTo());
-        order.setAssignedTo(targetTechnician);
-        
-        RepairOrder savedOrder = repairOrderRepository.save(order);
-        
-        addStatusHistory(savedOrder, order.getStatus(), order.getStatus(), 
-                currentUser, "转派给: " + targetTechnician.getRealName() + "，原因: " + reason);
-        
-        return savedOrder;
+        return dispatchService.reassignOrder(orderId, targetTechnicianId, reason);
     }
     
     @Transactional
     public RepairOrder urgeOrder(Long orderId) {
         RepairOrder order = repairOrderRepository.findById(orderId)
-                .orElseThrow(() -> new RuntimeException("报修单不存在"));
+                .orElseThrow(() -> new IllegalArgumentException("报修单不存在：" + orderId));
         
-        if (order.getStatus() == RepairOrder.OrderStatus.COMPLETED || 
-            order.getStatus() == RepairOrder.OrderStatus.EVALUATED ||
-            order.getStatus() == RepairOrder.OrderStatus.CLOSED) {
-            throw new RuntimeException("已完成的报修单不能催单");
+        if (stateMachineService.isTerminalStatus(order.getStatus())) {
+            throw new IllegalStateException("已完成的报修单不能催单");
         }
         
         User currentUser = userService.getCurrentUser();
         if (!order.getSubmitter().getId().equals(currentUser.getId())) {
-            throw new RuntimeException("只有提交人才能催单");
+            throw new IllegalStateException("只有提交人才能催单");
         }
         
         order.setUrgencyCount(order.getUrgencyCount() + 1);
@@ -302,44 +259,47 @@ public class RepairOrderService {
     
     @Transactional
     public RepairOrder cancelOrder(Long orderId) {
-        RepairOrder order = repairOrderRepository.findById(orderId)
-                .orElseThrow(() -> new RuntimeException("报修单不存在"));
+        RepairOrder order = repairOrderRepository.findByIdWithLock(orderId)
+                .orElseThrow(() -> new IllegalArgumentException("报修单不存在：" + orderId));
         
-        if (order.getStatus() == RepairOrder.OrderStatus.IN_PROGRESS || 
-            order.getStatus() == RepairOrder.OrderStatus.COMPLETED) {
-            throw new RuntimeException("维修中的或已完成的报修单不能取消");
+        String validationMsg = stateMachineService.getTransitionValidationMessage(
+            order.getStatus(), RepairOrder.OrderStatus.CANCELLED);
+        if (validationMsg != null) {
+            throw new IllegalStateException(validationMsg);
         }
         
-        RepairOrder.OrderStatus oldStatus = order.getStatus();
-        order.setStatus(RepairOrder.OrderStatus.CANCELLED);
+        User currentUser = userService.getCurrentUser();
         
-        RepairOrder savedOrder = repairOrderRepository.save(order);
+        order = stateMachineService.transition(order, RepairOrder.OrderStatus.CANCELLED, currentUser, "取消报修单");
         
-        addStatusHistory(savedOrder, oldStatus, RepairOrder.OrderStatus.CANCELLED, 
-                userService.getCurrentUser(), "取消报修单");
+        if (order.getAsset() != null && order.getAsset().getStatus() == Asset.AssetStatus.IN_MAINTENANCE) {
+            Asset asset = order.getAsset();
+            asset.setStatus(Asset.AssetStatus.NORMAL);
+            assetRepository.save(asset);
+        }
         
-        return savedOrder;
+        order = repairOrderRepository.save(order);
+        
+        return order;
     }
     
     @Transactional
     public RepairOrder closeOrder(Long orderId) {
-        RepairOrder order = repairOrderRepository.findById(orderId)
-                .orElseThrow(() -> new RuntimeException("报修单不存在"));
+        RepairOrder order = repairOrderRepository.findByIdWithLock(orderId)
+                .orElseThrow(() -> new IllegalArgumentException("报修单不存在：" + orderId));
         
-        if (order.getStatus() != RepairOrder.OrderStatus.EVALUATED) {
-            throw new RuntimeException("只有已评价的报修单才能关闭");
+        String validationMsg = stateMachineService.getTransitionValidationMessage(
+            order.getStatus(), RepairOrder.OrderStatus.CLOSED);
+        if (validationMsg != null) {
+            throw new IllegalStateException(validationMsg);
         }
         
-        RepairOrder.OrderStatus oldStatus = order.getStatus();
-        order.setStatus(RepairOrder.OrderStatus.CLOSED);
-        order.setClosedAt(LocalDateTime.now());
+        User currentUser = userService.getCurrentUser();
         
-        RepairOrder savedOrder = repairOrderRepository.save(order);
+        order = stateMachineService.transition(order, RepairOrder.OrderStatus.CLOSED, currentUser, "关闭报修单");
+        order = repairOrderRepository.save(order);
         
-        addStatusHistory(savedOrder, oldStatus, RepairOrder.OrderStatus.CLOSED, 
-                userService.getCurrentUser(), "关闭报修单");
-        
-        return savedOrder;
+        return order;
     }
     
     public RepairOrderDTO convertToDTO(RepairOrder order) {
@@ -378,6 +338,11 @@ public class RepairOrderService {
             dto.setAssetName(order.getAsset().getName());
         }
         
+        if (order.getRoom() != null) {
+            dto.setRoomId(order.getRoom().getId());
+            dto.setRoomName(order.getRoom().getFullRoomName());
+        }
+        
         return dto;
     }
     
@@ -392,20 +357,9 @@ public class RepairOrderService {
         statusHistoryRepository.save(history);
     }
     
-    private void addTransferHistory(RepairOrder order, User fromTechnician, 
-                                     User toTechnician, String reason) {
-        TransferHistory history = new TransferHistory();
-        history.setRepairOrder(order);
-        history.setFromTechnician(fromTechnician);
-        history.setToTechnician(toTechnician);
-        history.setOperator(userService.getCurrentUser());
-        history.setReason(reason);
-        transferHistoryRepository.save(history);
-    }
-    
     public RepairOrder getOrderById(Long id) {
         return repairOrderRepository.findById(id)
-                .orElseThrow(() -> new RuntimeException("报修单不存在"));
+                .orElseThrow(() -> new IllegalArgumentException("报修单不存在：" + id));
     }
     
     public List<RepairOrder> getMySubmittedOrders() {
@@ -428,5 +382,9 @@ public class RepairOrderService {
     
     public List<TransferHistory> getOrderTransferHistories(Long orderId) {
         return transferHistoryRepository.findByRepairOrderIdOrderByCreatedAt(orderId);
+    }
+    
+    public List<AssetMaintenanceRecord> getAssetMaintenanceRecords(Long assetId) {
+        return maintenanceRecordRepository.findByAssetIdOrderByCreatedAtDesc(assetId);
     }
 }
