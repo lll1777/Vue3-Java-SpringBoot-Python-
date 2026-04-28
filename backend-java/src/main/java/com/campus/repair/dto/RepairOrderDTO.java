@@ -1,7 +1,7 @@
 package com.campus.repair.dto;
 
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 import java.time.LocalDateTime;
@@ -20,9 +20,14 @@ public class RepairOrderDTO {
     private Long assetId;
     private String assetName;
     
+    private Long roomId;
+    private String roomName;
+    
     @NotBlank(message = "标题不能为空")
+    @Size(max = 200, message = "标题长度不能超过200个字符")
     private String title;
     
+    @Size(max = 2000, message = "描述长度不能超过2000个字符")
     private String description;
     
     @NotBlank(message = "故障分类不能为空")
@@ -43,4 +48,6 @@ public class RepairOrderDTO {
     private String solution;
     private String materialsUsed;
     private Double laborHours;
+    
+    private Long version;
 }

@@ -79,7 +79,9 @@ export {
   inventoryApi,
   faultCategoryApi,
   statisticsApi,
-  aiApi
+  aiApi,
+  roomApi,
+  workTypeApi
 } from './modules'
 
 export default service

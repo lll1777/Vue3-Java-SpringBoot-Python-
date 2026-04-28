@@ -4,6 +4,8 @@ import jakarta.persistence.*;
 import lombok.Data;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
 
 @Entity
 @Table(name = "assets")
@@ -26,11 +28,21 @@ public class Asset {
     private LocalDate purchaseDate;
     private Double purchasePrice;
     
+    @Deprecated
     private String location;
+    
     private String department;
     
     @Enumerated(EnumType.STRING)
     private AssetStatus status = AssetStatus.NORMAL;
+    
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "room_id")
+    private Room room;
+    
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "work_type_id")
+    private WorkType workType;
     
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "responsible_person_id")
@@ -42,8 +54,14 @@ public class Asset {
     private LocalDateTime lastMaintenanceDate;
     private LocalDateTime nextMaintenanceDate;
     
+    @OneToMany(mappedBy = "asset", cascade = CascadeType.ALL, orphanRemoval = true)
+    private List<AssetMaintenanceRecord> maintenanceRecords = new ArrayList<>();
+    
     @Column(columnDefinition = "TEXT")
     private String remarks;
+    
+    @Version
+    private Long version = 0L;
     
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
@@ -74,5 +92,12 @@ public class Asset {
         public String getDescription() {
             return description;
         }
+    }
+    
+    public String getCurrentLocation() {
+        if (room != null) {
+            return room.getFullRoomName();
+        }
+        return location;
     }
 }

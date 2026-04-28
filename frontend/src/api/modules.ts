@@ -217,3 +217,55 @@ export const aiApi = {
     return request.post('/ai-api/asset/predict', data)
   }
 }
+
+export const roomApi = {
+  getAll() {
+    return request.get('/rooms')
+  },
+  
+  getById(id: number) {
+    return request.get(`/rooms/${id}`)
+  },
+  
+  getBuildings() {
+    return request.get('/rooms/buildings')
+  },
+  
+  getFloors(building: string) {
+    return request.get(`/rooms/floors?building=${encodeURIComponent(building)}`)
+  },
+  
+  getRooms(building: string, floor: string) {
+    return request.get(`/rooms/list?building=${encodeURIComponent(building)}&floor=${encodeURIComponent(floor)}`)
+  },
+  
+  create(data: any) {
+    return request.post('/rooms', data)
+  },
+  
+  update(id: number, data: any) {
+    return request.put(`/rooms/${id}`, data)
+  },
+  
+  delete(id: number) {
+    return request.delete(`/rooms/${id}`)
+  }
+}
+
+export const workTypeApi = {
+  getAll() {
+    return request.get('/work-types')
+  },
+  
+  getEnabled() {
+    return request.get('/work-types/enabled')
+  },
+  
+  getById(id: number) {
+    return request.get(`/work-types/${id}`)
+  },
+  
+  getByTechnician(technicianId: number) {
+    return request.get(`/work-types/technician/${technicianId}`)
+  }
+}

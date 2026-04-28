@@ -3,6 +3,8 @@ package com.campus.repair.entity;
 import jakarta.persistence.*;
 import lombok.Data;
 import java.time.LocalDateTime;
+import java.util.HashSet;
+import java.util.Set;
 
 @Entity
 @Table(name = "fault_categories")
@@ -30,6 +32,14 @@ public class FaultCategory {
     private Boolean enabled = true;
     
     private Integer usageCount = 0;
+    
+    @ManyToMany(fetch = FetchType.EAGER)
+    @JoinTable(
+        name = "fault_category_work_types",
+        joinColumns = @JoinColumn(name = "fault_category_id"),
+        inverseJoinColumns = @JoinColumn(name = "work_type_id")
+    )
+    private Set<WorkType> workTypes = new HashSet<>();
     
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
