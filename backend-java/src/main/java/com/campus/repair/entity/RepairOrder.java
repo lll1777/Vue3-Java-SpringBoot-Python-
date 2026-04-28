@@ -7,7 +7,13 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Entity
-@Table(name = "repair_orders")
+@Table(name = "repair_orders", indexes = {
+    @Index(name = "idx_repair_order_status", columnList = "status"),
+    @Index(name = "idx_repair_order_asset", columnList = "asset_id"),
+    @Index(name = "idx_repair_order_room", columnList = "room_id"),
+    @Index(name = "idx_repair_order_submitter", columnList = "submitter_id"),
+    @Index(name = "idx_repair_order_assigned", columnList = "assigned_to")
+})
 @Data
 public class RepairOrder {
     @Id
@@ -29,6 +35,10 @@ public class RepairOrder {
     @JoinColumn(name = "asset_id")
     private Asset asset;
     
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "room_id")
+    private Room room;
+    
     @Column(nullable = false)
     private String title;
     
@@ -38,6 +48,7 @@ public class RepairOrder {
     @Column(nullable = false)
     private String faultCategory;
     
+    @Deprecated
     private String location;
     private String contactInfo;
     
@@ -69,11 +80,18 @@ public class RepairOrder {
     @OneToMany(mappedBy = "repairOrder", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<TransferHistory> transferHistories = new ArrayList<>();
     
+    @OneToMany(mappedBy = "repairOrder", cascade = CascadeType.ALL, orphanRemoval = true)
+    private List<RepairMaterial> repairMaterials = new ArrayList<>();
+    
     @Column(columnDefinition = "TEXT")
     private String solution;
     
+    @Deprecated
     private String materialsUsed;
     private Double laborHours;
+    
+    @Version
+    private Long version = 0L;
     
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
