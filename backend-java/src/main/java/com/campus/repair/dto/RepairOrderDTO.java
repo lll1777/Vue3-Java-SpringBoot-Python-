@@ -5,6 +5,7 @@ import jakarta.validation.constraints.NotNull;
 import lombok.Data;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Data
 public class RepairOrderDTO {
@@ -19,6 +20,10 @@ public class RepairOrderDTO {
     
     private Long assetId;
     private String assetName;
+    private String assetCode;
+    
+    private Long roomId;
+    private String roomName;
     
     @NotBlank(message = "标题不能为空")
     private String title;
@@ -28,10 +33,14 @@ public class RepairOrderDTO {
     @NotBlank(message = "故障分类不能为空")
     private String faultCategory;
     
+    private String requiredSkillCode;
+    
     private String location;
     private String contactInfo;
     private String status;
+    private String statusDescription;
     private String priority;
+    private String priorityDescription;
     private String imageUrls;
     
     private LocalDateTime submittedAt;
@@ -43,4 +52,6 @@ public class RepairOrderDTO {
     private String solution;
     private String materialsUsed;
     private Double laborHours;
+    
+    private List<String> validNextStatuses;
 }
