@@ -4,8 +4,6 @@ import jakarta.persistence.*;
 import lombok.Data;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.List;
 
 @Entity
 @Table(name = "assets")
@@ -28,10 +26,6 @@ public class Asset {
     private LocalDate purchaseDate;
     private Double purchasePrice;
     
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "room_id")
-    private Room room;
-    
     private String location;
     private String department;
     
@@ -48,17 +42,11 @@ public class Asset {
     private LocalDateTime lastMaintenanceDate;
     private LocalDateTime nextMaintenanceDate;
     
-    @OneToMany(mappedBy = "asset", cascade = CascadeType.ALL, orphanRemoval = false)
-    private List<AssetMaintenanceHistory> maintenanceHistories = new ArrayList<>();
-    
     @Column(columnDefinition = "TEXT")
     private String remarks;
     
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
-    
-    @Version
-    private Long version;
     
     @PrePersist
     protected void onCreate() {
@@ -69,21 +57,6 @@ public class Asset {
     @PreUpdate
     protected void onUpdate() {
         updatedAt = LocalDateTime.now();
-    }
-    
-    public boolean isAvailableForRepair() {
-        return status == AssetStatus.NORMAL || status == AssetStatus.FAULTY;
-    }
-    
-    public boolean isInMaintenance() {
-        return status == AssetStatus.IN_MAINTENANCE;
-    }
-    
-    public String getFullLocation() {
-        if (room != null) {
-            return room.getFullRoomName();
-        }
-        return location != null ? location : "未知位置";
     }
     
     public enum AssetStatus {
